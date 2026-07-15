@@ -1,0 +1,13 @@
+﻿venv
+__pycache__
+
+Dataset
+Dataset_missing
+models
+
+analysis
+docs
+results
+
+vmd_cache
+scratch
