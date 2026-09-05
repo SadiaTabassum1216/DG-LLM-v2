@@ -143,7 +143,8 @@ def _normalize_traffic_flow(data):
 
 # Retrieves pre-processed VMD modes from the cache or calculates them on the fly.
 def _load_or_extract_vmd_modes(split_name, split_input, args, input_cache_dir, output_cache_dir, force_recompute=False):
-    config_id = f"{args.data}_T{args.input_len}_K{args.vmd_k}"
+    data_name = os.path.basename(os.path.normpath(args.data))
+    config_id = f"{data_name}_T{args.input_len}_K{args.vmd_k}"
     filename = f"vmd_{split_name}_{config_id}.npy"
 
     target_path = os.path.join(output_cache_dir, filename)
@@ -167,7 +168,7 @@ def _load_or_extract_vmd_modes(split_name, split_input, args, input_cache_dir, o
         np.save(target_path, vmd_result)
     except OSError:
         # Last-resort fallback in case the selected cache path becomes unwritable.
-        backup_dir = _get_writable_dir(os.path.join(".", "vmd_cache_fallback", args.data), args.data)
+        backup_dir = _get_writable_dir(os.path.join(".", "vmd_cache_fallback", data_name), data_name)
         backup_path = os.path.join(backup_dir, filename)
         np.save(backup_path, vmd_result)
         print(f"  [Warning] Could not save cache to {target_path}. Saved to {backup_path}")
@@ -199,12 +200,21 @@ def load_dataset(dataset_dir, batch_size, args, force_recompute=False):
     """
     Load and preprocess traffic dataset with VMD decomposition.
     
-    Automatically handles reprocessing if input_len/output_len differ from stored data.
+    Automatically handles dataset directories with or without 'processed' subfolder
+    and handles reprocessing if input_len/output_len differ from stored data.
     """
+    dataset_dir = str(dataset_dir)
+    # Check if dataset_dir needs 'processed' subdirectory
+    if not os.path.exists(os.path.join(dataset_dir, "train.npz")):
+        processed_dir = os.path.join(dataset_dir, "processed")
+        if os.path.exists(os.path.join(processed_dir, "train.npz")):
+            dataset_dir = processed_dir
+
+    data_name = os.path.basename(os.path.normpath(args.data))
     # Cache directories - respect explicit args if provided
     preferred_cache_dir = getattr(args, "vmd_cache_dir", "./vmd_cache")
-    output_cache_dir = _get_writable_dir(preferred_cache_dir, args.data)
-    input_cache_dir = getattr(args, "vmd_cache_dir", f"./vmd_cache_{args.data}")
+    output_cache_dir = _get_writable_dir(preferred_cache_dir, data_name)
+    input_cache_dir = getattr(args, "vmd_cache_dir", f"./vmd_cache_{data_name}")
     if output_cache_dir != preferred_cache_dir:
         print(f"  [Warning] Cache dir not writable: {preferred_cache_dir}")
         print(f"            Using writable cache dir: {output_cache_dir}")
@@ -217,22 +227,16 @@ def load_dataset(dataset_dir, batch_size, args, force_recompute=False):
 
     scaler = _normalize_traffic_flow(data)
 
-    if getattr(args, 'decomp_method', 'vmd') == 'neural':
-        print("Using Neural Decomposition. Bypassing offline VMD cache.")
-        data["vmd_train"] = np.zeros((len(data["x_train"]), 1), dtype=np.float32)
-        data["vmd_val"] = np.zeros((len(data["x_val"]), 1), dtype=np.float32)
-        data["vmd_test"] = np.zeros((len(data["x_test"]), 1), dtype=np.float32)
-    else:
-        print("Checking VMD Cache...")
-        data["vmd_train"] = _load_or_extract_vmd_modes(
-            "train", data["x_train"], args, input_cache_dir, output_cache_dir, force_recompute
-        )
-        data["vmd_val"] = _load_or_extract_vmd_modes(
-            "val", data["x_val"], args, input_cache_dir, output_cache_dir, force_recompute
-        )
-        data["vmd_test"] = _load_or_extract_vmd_modes(
-            "test", data["x_test"], args, input_cache_dir, output_cache_dir, force_recompute
-        )
+    print("Checking VMD Cache...")
+    data["vmd_train"] = _load_or_extract_vmd_modes(
+        "train", data["x_train"], args, input_cache_dir, output_cache_dir, force_recompute
+    )
+    data["vmd_val"] = _load_or_extract_vmd_modes(
+        "val", data["x_val"], args, input_cache_dir, output_cache_dir, force_recompute
+    )
+    data["vmd_test"] = _load_or_extract_vmd_modes(
+        "test", data["x_test"], args, input_cache_dir, output_cache_dir, force_recompute
+    )
 
     _shuffle_train_data(data)
 

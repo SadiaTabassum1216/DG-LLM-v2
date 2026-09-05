@@ -5,7 +5,7 @@ import numpy as np
 import torch
 from tqdm import tqdm
 
-from utils import Ranger, MAE_torch, MAPE_torch, RMSE_torch, compute_metrics
+from utils import Ranger, MAE_torch, MAPE_torch, RMSE_torch, R2_torch, CORR_torch, compute_metrics
 from model import DGLLM
 
 class Trainer:
@@ -24,8 +24,7 @@ class Trainer:
             args.llm_layer,
             args.U,
             vmd_K=args.vmd_k,
-            backbone_type=getattr(args, 'backbone', 'llm'),
-            decomp_method=getattr(args, 'decomp_method', 'vmd'),
+            steps_per_day=getattr(args, 'steps_per_day', 288),
         ).to(device)
 
         if hasattr(args, "enable_compile") and args.enable_compile:
@@ -172,15 +171,14 @@ class Trainer:
         return loss, metrics
 
     def test(self, test_loader, model_path=None):
-        """Evaluate the test split and report per-horizon metrics."""
+        """Evaluate the test split and report per-horizon metrics (MAE, MAPE, RMSE, R2, CORR)."""
         if model_path is not None:
             self.load_model(model_path, strict=False)
 
         self.model.eval()
 
-        horizon_mae = [[] for _ in range(self.args.output_len)]
-        horizon_mape = [[] for _ in range(self.args.output_len)]
-        horizon_rmse = [[] for _ in range(self.args.output_len)]
+        all_preds = []
+        all_reals = []
 
         print(">> Starting Detailed Horizon Evaluation...")
 
@@ -189,46 +187,53 @@ class Trainer:
             ty = y.to(self.device, non_blocking=True)
             tvmd = vmd.to(self.device, non_blocking=True)
 
-            x_in = tx
             with torch.no_grad():
-                preds, _ = self.model(tvmd, x_in)
+                preds, _ = self.model(tvmd, tx)
 
             preds_scaled = self.scaler.inverse_transform(preds)
             real_scaled = ty
 
-            for t in range(self.args.output_len):
-                p = preds_scaled[:, t, ...]
-                r = real_scaled[:, t, ...]
+            all_preds.append(preds_scaled.detach())
+            all_reals.append(real_scaled.detach())
 
-                horizon_mae[t].append(MAE_torch(p, r, 0).item())
-                horizon_mape[t].append(MAPE_torch(p, r, 0).item())
-                horizon_rmse[t].append(RMSE_torch(p, r, 0).item())
+        preds_all = torch.cat(all_preds, dim=0)
+        reals_all = torch.cat(all_reals, dim=0)
 
-        print("\n" + "=" * 50)
-        print(f"{'Horizon':<10} | {'MAE':<10} | {'MAPE':<10} | {'RMSE':<10}")
-        print("-" * 50)
+        print("\n" + "=" * 70)
+        print(f"{'Horizon':<10} | {'MAE':<10} | {'MAPE':<10} | {'RMSE':<10} | {'R2':<10} | {'CORR':<10}")
+        print("-" * 70)
 
-        total_mae, total_mape, total_rmse = [], [], []
+        total_mae, total_mape, total_rmse, total_r2, total_corr = [], [], [], [], []
         for i in range(self.args.output_len):
-            m_mae = np.mean(horizon_mae[i])
-            m_mape = np.mean(horizon_mape[i])
-            m_rmse = np.mean(horizon_rmse[i])
+            p = preds_all[:, i, ...]
+            r = reals_all[:, i, ...]
+
+            m_mae = MAE_torch(p, r, 0).item()
+            m_mape = MAPE_torch(p, r, 0).item()
+            m_rmse = RMSE_torch(p, r, 0).item()
+            m_r2 = R2_torch(p, r, 0).item()
+            m_corr = CORR_torch(p, r, 0).item()
 
             total_mae.append(m_mae)
             total_mape.append(m_mape)
             total_rmse.append(m_rmse)
+            total_r2.append(m_r2)
+            total_corr.append(m_corr)
 
-            print(f"Step {i + 1:02d}    | {m_mae:<10.4f} | {m_mape:<10.4f} | {m_rmse:<10.4f}")
+            print(f"Step {i + 1:02d}    | {m_mae:<10.4f} | {m_mape:<10.4f} | {m_rmse:<10.4f} | {m_r2:<10.4f} | {m_corr:<10.4f}")
 
-        print("-" * 50)
+        print("-" * 70)
         print(
             f"AVERAGE    | {np.mean(total_mae):<10.4f} | "
-            f"{np.mean(total_mape):<10.4f} | {np.mean(total_rmse):<10.4f}"
+            f"{np.mean(total_mape):<10.4f} | {np.mean(total_rmse):<10.4f} | "
+            f"{np.mean(total_r2):<10.4f} | {np.mean(total_corr):<10.4f}"
         )
-        print("=" * 50)
+        print("=" * 70)
 
         return {
             "mae": float(np.mean(total_mae)),
             "rmse": float(np.mean(total_rmse)),
             "mape": float(np.mean(total_mape)),
+            "r2": float(np.mean(total_r2)),
+            "corr": float(np.mean(total_corr)),
         }

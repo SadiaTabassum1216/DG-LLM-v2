@@ -25,8 +25,24 @@ import numpy as np
 import os
 import argparse
 import h5py
+import pandas as pd
 
-from utils import create_sliding_windows
+
+
+def create_sliding_windows(raw_data: np.ndarray, input_len: int, output_len: int):
+    """Create contiguous input/target windows without requiring training libraries."""
+    total_len = input_len + output_len
+    if raw_data.shape[0] < total_len:
+        raise ValueError(
+            f"Insufficient data: {raw_data.shape[0]} timesteps, "
+            f"need at least {total_len} (input={input_len} + output={output_len})"
+        )
+
+    # sliding_window_view returns [samples, nodes, features, total_len].
+    windows = np.lib.stride_tricks.sliding_window_view(raw_data, total_len, axis=0)
+    x = np.ascontiguousarray(windows[..., :input_len].transpose(0, 3, 1, 2), dtype=np.float32)
+    y = np.ascontiguousarray(windows[..., input_len:].transpose(0, 3, 1, 2)[..., :1], dtype=np.float32)
+    return x, y
 
 
 def add_temporal_features(data: np.ndarray, steps_per_day: int = 288) -> np.ndarray:
@@ -111,6 +127,7 @@ def load_raw_traffic_data(data_path: str) -> np.ndarray:
         - .npz files (looks for 'data' or first available key)
         - .npy files
         - .h5 files (looks for 'data' key)
+        - .csv files with a `timestamp` column and one column per sensor
         
     Returns:
         data: [total_timesteps, num_nodes, features]
@@ -139,6 +156,44 @@ def load_raw_traffic_data(data_path: str) -> np.ndarray:
                     break
             else:
                 data = f[list(f.keys())[0]][:]
+    elif ext == '.csv':
+        frame = pd.read_csv(data_path)
+        if 'timestamp' not in frame.columns:
+            raise ValueError("CSV traffic data must contain a 'timestamp' column")
+
+        timestamps = pd.to_datetime(
+            frame['timestamp'].astype(str), format='%Y%m%d_%H%M%S', errors='coerce'
+        )
+        if timestamps.isna().any():
+            raise ValueError("Could not parse one or more CSV timestamps as YYYYMMDD_HHMMSS")
+
+        metadata_columns = {'timestamp', 'time', 'day'}
+        sensor_columns = [column for column in frame.columns if column not in metadata_columns]
+        if not sensor_columns:
+            raise ValueError('CSV traffic data does not contain any sensor columns')
+
+        # Preserve chronological sensor data and repair isolated missing observations
+        # without using future data outside this source series.
+        sensor_values = frame[sensor_columns].apply(pd.to_numeric, errors='coerce')
+        missing_count = int(sensor_values.isna().sum().sum())
+        if missing_count:
+            print(f"   Interpolating {missing_count} missing sensor observations...")
+            sensor_values = sensor_values.interpolate(axis=0, limit_direction='both')
+        if sensor_values.isna().any().any():
+            raise ValueError('Sensor data still contains missing values after interpolation')
+
+        flow = sensor_values.to_numpy(dtype=np.float32)[..., np.newaxis]
+        seconds_since_midnight = (
+            timestamps.dt.hour * 3600
+            + timestamps.dt.minute * 60
+            + timestamps.dt.second
+        )
+        time_of_day = (seconds_since_midnight / 86400.0).to_numpy(dtype=np.float32)
+        day_of_week = timestamps.dt.dayofweek.to_numpy(dtype=np.float32)
+
+        time_of_day = np.broadcast_to(time_of_day[:, np.newaxis, np.newaxis], flow.shape)
+        day_of_week = np.broadcast_to(day_of_week[:, np.newaxis, np.newaxis], flow.shape)
+        data = np.concatenate([flow, time_of_day, day_of_week], axis=-1)
     else:
         raise ValueError(f"Unsupported file format: {ext}")
     
@@ -222,6 +277,7 @@ def preprocess_dataset(
         'output_len': output_len,
         'num_nodes': data.shape[1],
         'num_features': data.shape[2],
+        'steps_per_day': steps_per_day,
         'train_samples': splits['train']['x'].shape[0],
         'val_samples': splits['val']['x'].shape[0],
         'test_samples': splits['test']['x'].shape[0],

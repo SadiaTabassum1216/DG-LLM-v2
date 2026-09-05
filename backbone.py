@@ -8,11 +8,6 @@ from torch.utils.checkpoint import checkpoint
 from transformers.modeling_outputs import BaseModelOutputWithPastAndCrossAttentions
 from transformers.models.gpt2.modeling_gpt2 import GPT2Attention, GPT2Block, GPT2Model
 
-try:
-    from mamba_ssm import Mamba
-except ImportError:
-    Mamba = None
-
 
 def _create_spatial_attention_mask(
     connectivity_matrix: torch.Tensor,
@@ -431,65 +426,3 @@ class SpatialGPTBackbone(nn.Module):
         )
         return self.dropout(outputs.last_hidden_state)
 
-
-class SpatialMambaBackbone(nn.Module):
-    """
-    Mamba-based backbone with interleaved spatial awareness for traffic forecasting.
-    Alternates between bidirectional temporal Mamba blocks and spatial GCN interactions.
-    """
-
-    def __init__(
-        self,
-        device: str = "cuda:0",
-        d_model: int = 768,
-        num_layers: int = 6,
-        dropout_rate: float = 0.1,
-    ):
-        super().__init__()
-        if Mamba is None:
-            raise ImportError(
-                "mamba_ssm is not installed. Please install it to use the Mamba backbone. "
-                "(e.g., pip install mamba-ssm causal-conv1d)"
-            )
-            
-        self.d_model = d_model
-        self.num_layers = num_layers
-        
-        self.layers = nn.ModuleList()
-        for _ in range(num_layers):
-            self.layers.append(nn.ModuleDict({
-                'mamba_fwd': Mamba(d_model=d_model, d_state=16, d_conv=4, expand=2),
-                'mamba_bwd': Mamba(d_model=d_model, d_state=16, d_conv=4, expand=2),
-                'gcn': nn.Linear(d_model, d_model, bias=False),
-                'norm': nn.LayerNorm(d_model)
-            }))
-            
-        self.dropout = nn.Dropout(p=dropout_rate)
-
-    def forward(self, input_embeddings: torch.Tensor, connectivity_matrix: torch.Tensor):
-        """
-        Processes input embeddings using bidirectional Mamba and graph convolutions.
-        
-        Args:
-            input_embeddings: [Batch, Nodes, Features]
-            connectivity_matrix: [Nodes, Nodes]
-        """
-        x = input_embeddings
-        
-        for layer in self.layers:
-            residual = x
-            
-            # 1. Bidirectional sequence processing over nodes
-            fwd = layer['mamba_fwd'](x)
-            bwd = layer['mamba_bwd'](x.flip(dims=[1])).flip(dims=[1])
-            mamba_out = fwd + bwd
-            
-            # 2. Spatial Graph Convolution (Message Passing)
-            x_proj = layer['gcn'](mamba_out)
-            # Matrix multiply spatial adj with node features: [N, N] @ [B, N, D] -> [B, N, D]
-            graph_out = torch.matmul(connectivity_matrix, x_proj)
-            
-            # 3. Residual & Norm
-            x = layer['norm'](residual + graph_out)
-            
-        return self.dropout(x)

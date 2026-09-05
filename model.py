@@ -3,9 +3,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from backbone import SpatialGPTBackbone, SpatialMambaBackbone
+from backbone import SpatialGPTBackbone
 from temporal_embedding import TemporalEmbedding
-from neural_decomposition import NeuralDecompositionLayer
 
 
 class ModeProcessor(nn.Module):
@@ -56,12 +55,10 @@ class ModeProcessor(nn.Module):
         pruning_keep_ratio=GRAPH_PRUNING_KEEP_RATIO,
         initial_static_weight=INITIAL_STATIC_GRAPH_WEIGHT,
         final_static_weight=FINAL_STATIC_GRAPH_WEIGHT,
-        backbone_type="llm",
+        steps_per_day=DEFAULT_TIME_STEPS,
     ):
         """Initializes a mode-specific processor that combines spatial and temporal patterns."""
         super().__init__()
-        
-        self.backbone_type = backbone_type
         
         # --- 1. Basic Configuration ---
         self.adj_mx = torch.tensor(static_road_network, dtype=torch.float32).to(device)
@@ -73,7 +70,7 @@ class ModeProcessor(nn.Module):
         self.heads = heads
         self.gpt_channel = gpt_channel
         self.backbone_channel = backbone_channel
-        self.time_steps = self.DEFAULT_TIME_STEPS
+        self.time_steps = steps_per_day
 
         # --- 2. Memory & State (Buffers) ---
         self.register_buffer("total_training_steps", torch.zeros((), dtype=torch.long))
@@ -128,11 +125,8 @@ class ModeProcessor(nn.Module):
         self.temporal_projection = nn.Linear(3 * gpt_channel, backbone_channel, bias=False)
         self.temporal_gate = nn.Linear(backbone_channel, backbone_channel)
 
-        # Core Spatial-Temporal Backbone
-        if self.backbone_type == "mamba":
-            self.backbone = SpatialMambaBackbone(device, d_model=backbone_channel, num_layers=llm_layer, dropout_rate=0.1)
-        else:
-            self.backbone = SpatialGPTBackbone(device, gpt_layers=llm_layer, U=U, dropout_rate=0.1)
+        # Core Spatial-Temporal Backbone (LLM / GPT-2)
+        self.backbone = SpatialGPTBackbone(device, gpt_layers=llm_layer, U=U, dropout_rate=0.1)
             
         self.regression_layer = nn.Conv2d(backbone_channel, output_len, kernel_size=(1, 1))
 
@@ -340,16 +334,11 @@ class DGLLM(nn.Module):
         U,
         vmd_K,
         use_attention_fusion=True,
-        backbone_type="llm",
-        decomp_method="vmd",
+        steps_per_day=ModeProcessor.DEFAULT_TIME_STEPS,
     ):
         """Initializes the master model that coordinates all VMD modes."""
         super().__init__()
         self.use_attention_fusion = use_attention_fusion
-        self.decomp_method = decomp_method
-
-        if self.decomp_method == "neural":
-            self.decomposer = NeuralDecompositionLayer(input_dim, vmd_K, num_nodes, input_len)
 
         # --- 1. Mode Processing Components ---
         self.mode_processors = nn.ModuleList(
@@ -357,7 +346,7 @@ class DGLLM(nn.Module):
                 ModeProcessor(
                     device, static_road_network, input_dim, num_nodes,
                     input_len, output_len, llm_layer, U, use_dynamic_graph=True,
-                    backbone_type=backbone_type
+                    steps_per_day=steps_per_day
                 )
                 for _ in range(vmd_K)
             ]
@@ -394,9 +383,6 @@ class DGLLM(nn.Module):
         Returns:
             A tuple of (final_forecast, learned_graph_structures).
         """
-        if self.decomp_method == "neural":
-            vmd_data = self.decomposer(original_input)
-            
         _, vmd_K, _, _, _ = vmd_data.shape
         time_features = original_input[..., 1:]  # Time-of-day and Day-of-week info
 

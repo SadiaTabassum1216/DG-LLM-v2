@@ -10,7 +10,7 @@ from utils import load_pickle, seed_everything
 from data_loader import load_dataset
 from trainer import Trainer
 from visualization import plot_predictions_vs_ground_truth, plot_error_diagnostics, plot_weekly_1step_ahead_predictions
-from paths import DATASET_DIR, RESULTS_LOGS_DIR
+from paths import DATASET_DIR, RESULTS_LOGS_DIR, resolve_dataset_paths
 
 
 def parse_args():
@@ -19,10 +19,9 @@ def parse_args():
     
     # Dataset
     parser.add_argument('--data', type=str, default='PEMSD04',
-                        choices=['PEMSD04', 'PEMSD08', 'bike_drop', 'bike_pick', 'taxi_drop', 'taxi_pick'],
-                        help='Dataset name (default: PEMSD04)')
-    parser.add_argument('--root_path', type=str, default=str(DATASET_DIR),
-                        help='Root path for datasets')
+                        help='Dataset name or path (e.g., PEMSD04, PEMSD08, bike_drop, bike_pick, taxi_drop, taxi_pick, dhaka)')
+    parser.add_argument('--root_path', type=str, default=None,
+                        help='Root path for datasets (default: auto-detected from Dataset/, ./, or all_data/)')
     
     # Training
     parser.add_argument('--epochs', type=int, default=50,
@@ -45,10 +44,6 @@ def parse_args():
                         help='LoRA rank r (default: 16)')
     parser.add_argument('--lora_alpha', type=int, default=32,
                         help='LoRA alpha scaling factor (default: 32)')
-    parser.add_argument('--backbone', type=str, default='llm', choices=['llm', 'mamba'],
-                        help='Backbone type (default: llm)')
-    parser.add_argument('--decomp_method', type=str, default='vmd', choices=['vmd', 'neural'],
-                        help='Decomposition method (default: vmd)')
 
     
     # I/O dimensions
@@ -58,6 +53,8 @@ def parse_args():
                         help='Input sequence length (default: 12)')
     parser.add_argument('--output_len', type=int, default=12,
                         help='Output/prediction length (default: 12)')
+    parser.add_argument('--steps_per_day', type=int, default=None,
+                        help='Temporal embedding slots per day (default: 144 for dhaka, otherwise 288)')
     
     # Misc
     parser.add_argument('--log_dir', type=str, default=str(RESULTS_LOGS_DIR),
@@ -81,11 +78,29 @@ def parse_args():
     
     args = parser.parse_args()
     
-    # Derived attributes
-    args.data_path = os.path.join(args.root_path, args.data, 'processed')
+    # Resolve dataset paths
+    dataset_dir, data_path, adj_path = resolve_dataset_paths(args.data, args.root_path)
+    args.dataset_dir = str(dataset_dir)
+    args.data_path = str(data_path)
+    args.adj_path = str(adj_path)
     
+    # Auto-read from config.npz if present
+    config_file = os.path.join(args.data_path, 'config.npz')
+    if not os.path.exists(config_file):
+        config_file = os.path.join(args.dataset_dir, 'config.npz')
+        
+    config_dict = {}
+    if os.path.exists(config_file):
+        try:
+            cfg = np.load(config_file)
+            config_dict = {k: cfg[k].item() if cfg[k].ndim == 0 else cfg[k] for k in cfg.files}
+        except Exception:
+            pass
+
     # Dataset-specific node counts
-    if 'PEMSD04' in args.data:
+    if 'num_nodes' in config_dict:
+        args.num_nodes = int(config_dict['num_nodes'])
+    elif 'PEMSD04' in args.data:
         args.num_nodes = 307
     elif 'PEMSD08' in args.data:
         args.num_nodes = 170
@@ -93,8 +108,16 @@ def parse_args():
         args.num_nodes = 250
     elif 'taxi' in args.data:
         args.num_nodes = 266
+    elif 'dhaka' in args.data:
+        args.num_nodes = 81
     else:
         args.num_nodes = 307  # Default
+
+    if args.steps_per_day is None:
+        if 'steps_per_day' in config_dict:
+            args.steps_per_day = int(config_dict['steps_per_day'])
+        else:
+            args.steps_per_day = 144 if 'dhaka' in args.data else 288
     
     # Device
     args.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
@@ -107,6 +130,7 @@ def main():
     
     print(f"{'='*60}")
     print(f"  Model Training - {args.data}")
+    print(f"  Data Path: {args.data_path}")
     print(f"  Device: {args.device}")
     print(f"  Nodes: {args.num_nodes}")
     print(f"{'='*60}\n")
@@ -115,12 +139,9 @@ def main():
     print(">> Loading Dataset...")
     seed_everything(args.seed)
     data = load_dataset(args.data_path, args.batch_size, args)
-    
-    # Sanity check
-    # validate_temporal_features(data['train_loader'])
 
     # 2. Load Adjacency Matrix
-    adj_path = os.path.join(args.root_path, args.data, 'adj_mx.pkl')
+    adj_path = args.adj_path
     adj_mx = None
     if os.path.exists(adj_path):
         print(f">> Loading adjacency matrix from {adj_path}...")
@@ -285,10 +306,12 @@ def main():
         reals = torch.cat(all_reals, dim=0)
         
         # Compute and print test metrics
-        from utils import MAE_torch, RMSE_torch, MAPE_torch
+        from utils import MAE_torch, RMSE_torch, MAPE_torch, R2_torch, CORR_torch
         test_mae = MAE_torch(preds, reals, 0).item()
         test_rmse = RMSE_torch(preds, reals, 0).item()
         test_mape = MAPE_torch(preds, reals, 0).item()
+        test_r2 = R2_torch(preds, reals, 0).item()
+        test_corr = CORR_torch(preds, reals, 0).item()
         
         print(f"\n{'='*60}")
         print(f"  TEST RESULTS")
@@ -296,6 +319,8 @@ def main():
         print(f"  MAE:  {test_mae:.4f}")
         print(f"  RMSE: {test_rmse:.4f}")
         print(f"  MAPE: {test_mape:.4f}")
+        print(f"  R2:   {test_r2:.4f}")
+        print(f"  CORR: {test_corr:.4f}")
         print(f"{'='*60}")
         
         # Generate visualizations
@@ -315,6 +340,8 @@ def main():
         test_mae = test_results['mae']
         test_rmse = test_results['rmse']
         test_mape = test_results['mape']
+        test_r2 = test_results['r2']
+        test_corr = test_results['corr']
     
     # Save test results to JSON
     results_path = os.path.join(args.log_dir, 'results.json')
@@ -322,6 +349,8 @@ def main():
         'mae': test_mae,
         'rmse': test_rmse,
         'mape': test_mape,
+        'r2': test_r2,
+        'corr': test_corr,
         'seed': args.seed,
         'dataset': args.data,
         'epochs': args.epochs

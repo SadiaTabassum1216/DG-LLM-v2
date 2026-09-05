@@ -8,6 +8,7 @@ import numpy as np
 from data_loader import load_dataset
 from model import DGLLM
 from utils import seed_everything, load_pickle, Ranger
+from paths import resolve_dataset_paths
 
 def create_model(trial, args, device, adj_mx):
     # --- Consolidated Hyperparameter Sampling ---
@@ -45,6 +46,7 @@ def create_model(trial, args, device, adj_mx):
         U=args.U,
         vmd_K=args.vmd_k,
         use_attention_fusion=True,
+        steps_per_day=args.steps_per_day,
     ).to(device)
     
     # Apply Global Residual Scale (Injected into learnable parameter)
@@ -152,7 +154,7 @@ def objective(trial, args, device, train_loader, val_loader, scaler, adj_mx):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--data', type=str, default='taxi_drop')
-    parser.add_argument('--root_path', type=str, default='./Dataset')
+    parser.add_argument('--root_path', type=str, default=None)
     parser.add_argument('--batch_size', type=int, default=8)
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--trials', type=int, default=50)
@@ -165,13 +167,32 @@ if __name__ == '__main__':
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     print(f"Using device: {device}")
     
-    args.data_path = os.path.join(args.root_path, args.data, 'processed')
+    dataset_dir, data_path, adj_path = resolve_dataset_paths(args.data, args.root_path)
+    args.dataset_dir = str(dataset_dir)
+    args.data_path = str(data_path)
+    args.adj_path = str(adj_path)
     
+    # Auto-read from config.npz if present
+    config_file = os.path.join(args.data_path, 'config.npz')
+    if not os.path.exists(config_file):
+        config_file = os.path.join(args.dataset_dir, 'config.npz')
+        
+    config_dict = {}
+    if os.path.exists(config_file):
+        try:
+            cfg = np.load(config_file)
+            config_dict = {k: cfg[k].item() if cfg[k].ndim == 0 else cfg[k] for k in cfg.files}
+        except Exception:
+            pass
+
     # Dataset-specific node counts
-    if 'PEMSD04' in args.data: args.num_nodes = 307
+    if 'num_nodes' in config_dict:
+        args.num_nodes = int(config_dict['num_nodes'])
+    elif 'PEMSD04' in args.data: args.num_nodes = 307
     elif 'PEMSD08' in args.data: args.num_nodes = 170
     elif 'bike' in args.data: args.num_nodes = 250
     elif 'taxi' in args.data: args.num_nodes = 266
+    elif 'dhaka' in args.data: args.num_nodes = 81
     else: args.num_nodes = 307
     
     args.input_dim = 3
@@ -180,16 +201,22 @@ if __name__ == '__main__':
     args.llm_layer = 6
     args.U = 1
     args.vmd_k = 3
+    if 'steps_per_day' in config_dict:
+        args.steps_per_day = int(config_dict['steps_per_day'])
+    else:
+        args.steps_per_day = 144 if 'dhaka' in args.data else 288
     
-    print(f"Loading {args.data} dataset...")
+    print(f"Loading {args.data} dataset from {args.data_path}...")
     data = load_dataset(args.data_path, args.batch_size, args)
     train_loader = data['train_loader']
     val_loader = data['val_loader']
     scaler = data['scaler']
     
-    adj_path = os.path.join(args.root_path, args.data, 'adj_mx.pkl')
-    adj_mx = load_pickle(adj_path)
-    if isinstance(adj_mx, list): adj_mx = adj_mx[2]
+    if os.path.exists(args.adj_path):
+        adj_mx = load_pickle(args.adj_path)
+        if isinstance(adj_mx, list): adj_mx = adj_mx[2]
+    else:
+        adj_mx = np.eye(args.num_nodes)
     
     storage = f"sqlite:///{args.db}"
     study = optuna.create_study(

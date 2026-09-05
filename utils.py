@@ -69,16 +69,42 @@ def WMAPE_torch(pred, true, mask_value=None):
         mask = torch.gt(true, mask_value)
         pred = torch.masked_select(pred, mask)
         true = torch.masked_select(true, mask)
-    loss = torch.sum(torch.abs(pred - true)) / torch.sum(torch.abs(true))
+    loss = torch.sum(torch.abs(pred - true)) / (torch.sum(torch.abs(true)) + 1e-8)
     return loss
 
+def R2_torch(pred, true, mask_value=None):
+    """Coefficient of Determination (R^2 Score)."""
+    if mask_value is not None:
+        mask = torch.gt(true, mask_value)
+        pred = torch.masked_select(pred, mask)
+        true = torch.masked_select(true, mask)
+    ss_res = torch.sum((true - pred) ** 2)
+    ss_tot = torch.sum((true - torch.mean(true)) ** 2)
+    return 1.0 - (ss_res / (ss_tot + 1e-8))
+
+def CORR_torch(pred, true, mask_value=None):
+    """Pearson Correlation Coefficient (CORR / PCC)."""
+    if mask_value is not None:
+        mask = torch.gt(true, mask_value)
+        pred = torch.masked_select(pred, mask)
+        true = torch.masked_select(true, mask)
+    pred_mean = torch.mean(pred)
+    true_mean = torch.mean(true)
+    pred_diff = pred - pred_mean
+    true_diff = true - true_mean
+    numerator = torch.sum(pred_diff * true_diff)
+    denominator = torch.sqrt(torch.sum(pred_diff ** 2) * torch.sum(true_diff ** 2) + 1e-8)
+    return numerator / (denominator + 1e-8)
+
 def compute_metrics(pred, real):
-    """Calculate aggregate metrics: MAE, MAPE, RMSE, WMAPE."""
+    """Calculate aggregate metrics: MAE, MAPE, RMSE, WMAPE, R2, CORR."""
     mae = MAE_torch(pred, real, 0).item()
     mape = MAPE_torch(pred, real, 0).item()
     wmape = WMAPE_torch(pred, real, 0).item()
     rmse = RMSE_torch(pred, real, 0).item()
-    return mae, mape, rmse, wmape
+    r2 = R2_torch(pred, real, 0).item()
+    corr = CORR_torch(pred, real, 0).item()
+    return mae, mape, rmse, wmape, r2, corr
 
 def create_sliding_windows(raw_data: np.ndarray, input_len: int, output_len: int):
     """

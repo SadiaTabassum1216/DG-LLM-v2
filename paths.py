@@ -3,7 +3,14 @@ from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent
 
-DATASET_DIR = ROOT_DIR / "Dataset"
+# Check for preferred dataset location: Dataset/ vs all_data/ vs root
+if (ROOT_DIR / "Dataset").exists():
+    DATASET_DIR = ROOT_DIR / "Dataset"
+elif (ROOT_DIR / "all_data").exists():
+    DATASET_DIR = ROOT_DIR / "all_data"
+else:
+    DATASET_DIR = ROOT_DIR
+
 MISSING_DATASET_DIR = ROOT_DIR / "Dataset_missing"
 MODELS_DIR = ROOT_DIR / "models"
 
@@ -27,3 +34,100 @@ def ensure_dir(path: Path | str) -> Path:
     resolved = Path(path)
     resolved.mkdir(parents=True, exist_ok=True)
     return resolved
+
+
+def resolve_dataset_paths(data_name: str | Path, root_path: str | Path | None = None) -> tuple[Path, Path, Path]:
+    """
+    Resolves (dataset_dir, data_path, adj_path) for a given dataset name.
+    Supports:
+      - Dataset/<data_name>
+      - <data_name> (directly at project root or current working directory)
+      - all_data/<data_name>
+      - Dataset_missing/<data_name>
+      - Custom root_path containing <data_name> or pointing directly to <data_name>
+      
+    Returns:
+      (dataset_dir, data_path, adj_path)
+        - dataset_dir: Base directory for the dataset (e.g. /path/to/dhaka or /path/to/Dataset/dhaka)
+        - data_path: Directory containing train.npz, val.npz, test.npz (e.g. dataset_dir/processed or dataset_dir)
+        - adj_path: Path to adj_mx.pkl
+    """
+    raw_name = str(data_name).strip()
+    candidates = []
+    
+    # If root_path is provided
+    if root_path is not None and str(root_path).strip():
+        rpath = Path(root_path)
+        candidates.append(rpath / raw_name)
+        candidates.append(rpath)
+        if not rpath.is_absolute():
+            candidates.append(ROOT_DIR / rpath / raw_name)
+            candidates.append(ROOT_DIR / rpath)
+
+    # If raw_name is already a path (e.g., 'Dataset/dhaka' or 'dhaka')
+    p_name = Path(raw_name)
+    candidates.append(p_name)
+    if not p_name.is_absolute():
+        candidates.append(ROOT_DIR / p_name)
+    
+    # Standard locations relative to ROOT_DIR and current directory
+    data_basename = p_name.name
+    candidates.extend([
+        ROOT_DIR / "Dataset" / data_basename,
+        Path("Dataset") / data_basename,
+        ROOT_DIR / data_basename,
+        Path(data_basename),
+        ROOT_DIR / "all_data" / data_basename,
+        Path("all_data") / data_basename,
+        ROOT_DIR / "Dataset_missing" / data_basename,
+        Path("Dataset_missing") / data_basename,
+    ])
+    
+    dataset_dir = None
+    for cand in candidates:
+        try:
+            cand_res = cand.resolve()
+        except Exception:
+            continue
+            
+        if not cand_res.exists():
+            continue
+            
+        # Check if it has processed/train.npz, train.npz, or adj_mx.pkl
+        if (cand_res / "processed" / "train.npz").is_file() or (cand_res / "train.npz").is_file():
+            dataset_dir = cand_res
+            break
+        elif (cand_res / "processed").is_dir() or (cand_res / "adj_mx.pkl").is_file():
+            dataset_dir = cand_res
+            break
+        elif cand_res.is_dir() and dataset_dir is None:
+            dataset_dir = cand_res
+
+    if dataset_dir is None:
+        dataset_dir = (ROOT_DIR / "Dataset" / data_basename).resolve()
+    
+    # Determine data_path (where train.npz, val.npz, test.npz live)
+    if (dataset_dir / "processed" / "train.npz").is_file():
+        data_path = dataset_dir / "processed"
+    elif (dataset_dir / "train.npz").is_file():
+        data_path = dataset_dir
+    elif (dataset_dir / "processed").is_dir():
+        data_path = dataset_dir / "processed"
+    else:
+        data_path = dataset_dir / "processed"
+        
+    # Determine adj_path
+    adj_candidates = [
+        dataset_dir / "adj_mx.pkl",
+        data_path / "adj_mx.pkl",
+        dataset_dir / f"{data_basename}_adj_mx.pkl",
+    ]
+    adj_path = None
+    for cand in adj_candidates:
+        if cand.is_file():
+            adj_path = cand
+            break
+    if adj_path is None:
+        adj_path = dataset_dir / "adj_mx.pkl"
+        
+    return dataset_dir, data_path, adj_path
