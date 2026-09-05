@@ -84,6 +84,9 @@ def resolve_dataset_paths(data_name: str | Path, root_path: str | Path | None = 
     ])
     
     dataset_dir = None
+    data_path = None
+    
+    # Priority 1: Check candidates for actual train.npz existence
     for cand in candidates:
         try:
             cand_res = cand.resolve()
@@ -93,40 +96,67 @@ def resolve_dataset_paths(data_name: str | Path, root_path: str | Path | None = 
         if not cand_res.exists():
             continue
             
-        # Check if it has processed/train.npz, train.npz, or adj_mx.pkl
-        if (cand_res / "processed" / "train.npz").is_file() or (cand_res / "train.npz").is_file():
+        if (cand_res / "processed" / "train.npz").is_file():
             dataset_dir = cand_res
+            data_path = cand_res / "processed"
             break
-        elif (cand_res / "processed").is_dir() or (cand_res / "adj_mx.pkl").is_file():
+        elif (cand_res / "train.npz").is_file():
             dataset_dir = cand_res
+            data_path = cand_res
             break
-        elif cand_res.is_dir() and dataset_dir is None:
-            dataset_dir = cand_res
+        elif (cand_res / data_basename / "processed" / "train.npz").is_file():
+            dataset_dir = cand_res / data_basename
+            data_path = cand_res / data_basename / "processed"
+            break
+        elif (cand_res / data_basename / "train.npz").is_file():
+            dataset_dir = cand_res / data_basename
+            data_path = cand_res / data_basename
+            break
 
+    # Priority 2: Recursive search if not found directly
+    if data_path is None:
+        for cand in candidates:
+            try:
+                cand_res = cand.resolve()
+            except Exception:
+                continue
+            if cand_res.exists() and cand_res.is_dir():
+                found_train = list(cand_res.rglob("train.npz"))
+                if found_train:
+                    data_path = found_train[0].parent
+                    dataset_dir = data_path.parent if data_path.name == "processed" else data_path
+                    break
+
+    # Fallback to standard layout
     if dataset_dir is None:
         dataset_dir = (ROOT_DIR / "Dataset" / data_basename).resolve()
-    
-    # Determine data_path (where train.npz, val.npz, test.npz live)
-    if (dataset_dir / "processed" / "train.npz").is_file():
-        data_path = dataset_dir / "processed"
-    elif (dataset_dir / "train.npz").is_file():
-        data_path = dataset_dir
-    elif (dataset_dir / "processed").is_dir():
-        data_path = dataset_dir / "processed"
-    else:
-        data_path = dataset_dir / "processed"
+    if data_path is None:
+        if (dataset_dir / "processed").is_dir():
+            data_path = dataset_dir / "processed"
+        elif (dataset_dir / "train.npz").is_file():
+            data_path = dataset_dir
+        else:
+            data_path = dataset_dir / "processed"
         
     # Determine adj_path
     adj_candidates = [
         dataset_dir / "adj_mx.pkl",
         data_path / "adj_mx.pkl",
+        dataset_dir.parent / "adj_mx.pkl",
         dataset_dir / f"{data_basename}_adj_mx.pkl",
+        data_path / f"{data_basename}_adj_mx.pkl",
     ]
     adj_path = None
     for cand in adj_candidates:
         if cand.is_file():
             adj_path = cand
             break
+            
+    if adj_path is None and dataset_dir.exists():
+        found_adj = list(dataset_dir.rglob("*adj*.pkl"))
+        if found_adj:
+            adj_path = found_adj[0]
+            
     if adj_path is None:
         adj_path = dataset_dir / "adj_mx.pkl"
         

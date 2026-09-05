@@ -204,13 +204,33 @@ def load_dataset(dataset_dir, batch_size, args, force_recompute=False):
     and handles reprocessing if input_len/output_len differ from stored data.
     """
     dataset_dir = str(dataset_dir)
-    # Check if dataset_dir needs 'processed' subdirectory
-    if not os.path.exists(os.path.join(dataset_dir, "train.npz")):
-        processed_dir = os.path.join(dataset_dir, "processed")
-        if os.path.exists(os.path.join(processed_dir, "train.npz")):
-            dataset_dir = processed_dir
-
     data_name = os.path.basename(os.path.normpath(args.data))
+
+    # Check if dataset_dir contains train.npz or needs resolving
+    if not os.path.exists(os.path.join(dataset_dir, "train.npz")):
+        candidates_to_check = [
+            os.path.join(dataset_dir, "processed"),
+            os.path.join(dataset_dir, data_name, "processed"),
+            os.path.join(dataset_dir, data_name),
+            os.path.join(os.path.dirname(dataset_dir), data_name),
+            os.path.join(os.path.dirname(dataset_dir), data_name, "processed"),
+            os.path.join(os.path.dirname(dataset_dir), "processed"),
+        ]
+        found = False
+        for c in candidates_to_check:
+            if os.path.exists(os.path.join(c, "train.npz")):
+                dataset_dir = c
+                found = True
+                break
+        
+        if not found:
+            # Deep search from dataset_dir or parent
+            from pathlib import Path
+            search_root = Path(dataset_dir).parent if Path(dataset_dir).name == "processed" else Path(dataset_dir)
+            train_matches = list(search_root.rglob("train.npz"))
+            if train_matches:
+                dataset_dir = str(train_matches[0].parent)
+
     # Cache directories - respect explicit args if provided
     preferred_cache_dir = getattr(args, "vmd_cache_dir", "./vmd_cache")
     output_cache_dir = _get_writable_dir(preferred_cache_dir, data_name)
